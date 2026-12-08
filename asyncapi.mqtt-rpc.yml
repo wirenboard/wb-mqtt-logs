@@ -253,6 +253,9 @@ components:
               description: Шаблон в виде регулярного выражения (синтаксис PCRE2)
               type: boolean
               default: false
+            timeout:
+              description: Ограничение времени поиска в миллисекундах. Если не задано, поиск идёт, пока не найдено limit записей или не закончился журнал
+              type: number
       required:
         - id
         - params
@@ -262,27 +265,45 @@ components:
         id:
           type: number
         result:
-          type: array
-          items:
-            type: object
-            properties:
-              msg:
-                description: Текст сообщения
-                type: string
-              service:
-                description: Название сервиса, передаётся, если не было указано в запросе
-                type: string
-              level:
-                description: Уровень сообщения, не передаётся для уровня SYS_INFO(6)
-                allOf:
-                  - $ref: '#/components/schemas/levelItem'
-                default: 6
-              time:
-                description: Временная метка (UNIX timestamp UTC) в миллисекундах
-                type: number
-              cursor:
-                description: Уникальный идентификатор сообщения в journald (https://www.freedesktop.org/software/systemd/man/systemd.journal-fields.html#__CURSOR=). Может присутствовать в первом и последнем объекте массива
-                type: string
+          type: object
+          properties:
+            logs:
+              type: array
+              items:
+                type: object
+                properties:
+                  msg:
+                    description: Текст сообщения
+                    type: string
+                  service:
+                    description: Название сервиса, передаётся, если не было указано в запросе
+                    type: string
+                  level:
+                    description: Уровень сообщения, не передаётся для уровня SYS_INFO(6)
+                    allOf:
+                      - $ref: '#/components/schemas/levelItem'
+                    default: 6
+                  time:
+                    description: Временная метка (UNIX timestamp UTC) в миллисекундах
+                    type: number
+                  cursor:
+                    description: Уникальный идентификатор сообщения в journald (https://www.freedesktop.org/software/systemd/man/systemd.journal-fields.html#__CURSOR=). Может присутствовать в первом и последнем объекте массива
+                    type: string
+            complete:
+              description: false, если поиск остановлен по истечении timeout или отменён раньше, чем найдено limit записей
+              type: boolean
+            start:
+              description: Идентификатор записи, с которой начался поиск (совпавшей с шаблоном или нет). Для продолжения поиска в обратном направлении передаётся в cursor.id следующего запроса с противоположным direction. Не передаётся, если в заданном направлении нет ни одной записи
+              type: string
+            end:
+              description: Идентификатор записи, на которой поиск остановился (совпавшей с шаблоном или нет). Для продолжения поиска передаётся в cursor.id следующего запроса с тем же direction. Не передаётся, если в заданном направлении нет ни одной записи
+              type: string
+            time:
+              description: Временная метка записи end (UNIX timestamp UTC) в миллисекундах. Не передаётся, если в заданном направлении нет ни одной записи
+              type: number
+          required:
+            - logs
+            - complete
       required:
         - id
         - result
