@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -209,6 +210,16 @@ namespace
         std::string Boot;
         std::vector<int> Levels;
         std::unique_ptr<TPatternMatcher> Matcher; // nullptr if no pattern is set
+        std::chrono::milliseconds Timeout = std::chrono::milliseconds::zero(); // zero - no limit
+    };
+
+    struct TLoadResult
+    {
+        Json::Value Logs = Json::Value(Json::arrayValue);
+        bool Complete = true;
+        std::string Start;
+        std::string End;
+        uint64_t EndTime = 0;
     };
 
     TLoadParams ParseLoadParams(const Json::Value& params)
@@ -221,6 +232,7 @@ namespace
         loadParams.Service = GetStringParam(params["service"], "service", "");
         loadParams.MaxEntries = std::min(MAX_LOG_RECORDS, GetUIntParam(params["limit"], "limit", MAX_LOG_RECORDS));
         loadParams.Boot = GetStringParam(params["boot"], "boot", "");
+        loadParams.Timeout = std::chrono::milliseconds(GetUIntParam(params["timeout"], "timeout", 0));
 
         std::set<int> levels;
         if (!params["levels"].isNull()) {
@@ -358,12 +370,26 @@ namespace
         return true;
     }
 
-    void AddTimestamp(sd_journal* j, Json::Value& entry)
+    uint64_t GetTimestampMs(sd_journal* j)
     {
         uint64_t ts;
         SdThrowError(sd_journal_get_realtime_usec(j, &ts), "Failed to read timestamp");
         // __REALTIME_TIMESTAMP is in microseconds, convert it to milliseconds
-        entry["time"] = ts / 1000;
+        return ts / 1000;
+    }
+
+    std::string GetCursor(sd_journal* j)
+    {
+        char* k = nullptr;
+        SdThrowError(sd_journal_get_cursor(j, &k), "Failed to get cursor");
+        std::string res(k);
+        free(k);
+        return res;
+    }
+
+    void AddTimestamp(sd_journal* j, Json::Value& entry)
+    {
+        entry["time"] = Json::Value::UInt64(GetTimestampMs(j));
     }
 
     void AddPriority(sd_journal* j, Json::Value& entry)
@@ -385,10 +411,7 @@ namespace
 
     void AddCursor(sd_journal* j, Json::Value& entry)
     {
-        char* k = nullptr;
-        SdThrowError(sd_journal_get_cursor(j, &k), "Failed to get cursor");
-        entry["cursor"] = k;
-        free(k);
+        entry["cursor"] = GetCursor(j);
     }
 
     void AddService(sd_journal* j, Json::Value& entry)
@@ -406,9 +429,9 @@ namespace
         }
     }
 
-    Json::Value MakeJouralctlRequest(const TLoadParams& params, std::atomic_bool& cancelLoading)
+    TLoadResult MakeJouralctlRequest(const TLoadParams& params, std::atomic_bool& cancelLoading)
     {
-        Json::Value res(Json::arrayValue);
+        TLoadResult res;
         sd_journal* j = nullptr;
         SdThrowError(sd_journal_open(&j, SD_JOURNAL_LOCAL_ONLY), "Failed to open journal");
         std::unique_ptr<sd_journal, decltype(&sd_journal_close)> journalPtr(j, &sd_journal_close);
@@ -425,9 +448,15 @@ namespace
             SdThrowError(sd_journal_seek_tail(j), "Failed to seek to tail of journal");
         }
 
+        const bool withTimeout = params.Timeout.count() > 0;
+        const auto deadline = std::chrono::steady_clock::now() + params.Timeout;
         int r = moveFn(j);
+        const bool checked = (r > 0);
+        if (checked) {
+            res.Start = GetCursor(j);
+        }
         auto remainingEntries = params.MaxEntries;
-        while (r > 0 && remainingEntries && !cancelLoading) {
+        while (r > 0 && remainingEntries) {
             Json::Value item;
             if (AddMsg(j, item, params.Matcher.get())) {
                 AddTimestamp(j, item);
@@ -436,42 +465,67 @@ namespace
                 if (params.Service.empty()) {
                     AddService(j, item);
                 }
-                res.append(item);
+                res.Logs.append(item);
                 --remainingEntries;
+            }
+            if (!remainingEntries) {
+                break;
+            }
+            if (cancelLoading || (withTimeout && std::chrono::steady_clock::now() >= deadline)) {
+                res.Complete = false;
+                break;
             }
             r = moveFn(j);
         }
 
         if (r < 0) {
             LOG(Error) << "Failed to get next journal entry: " << strerror(-r);
+        } else if (checked) {
+            res.End = GetCursor(j);
+            res.EndTime = GetTimestampMs(j);
         }
 
         // Forward queries return rows in ascending order, but we want a descending
         // order
         if (!params.Backward) {
-            std::reverse(res.begin(), res.end());
+            std::reverse(res.Logs.begin(), res.Logs.end());
         }
         return res;
     }
 
-    Json::Value GetJouralctlLogs(const TLoadParams& params, std::atomic_bool& cancelLoading)
+    TLoadResult GetJouralctlLogs(const TLoadParams& params, std::atomic_bool& cancelLoading)
     {
-        Json::Value res(MakeJouralctlRequest(params, cancelLoading));
-        if (res.size() > 2) {
+        auto res = MakeJouralctlRequest(params, cancelLoading);
+        if (res.Logs.size() > 2) {
             // cursor is needed only for the first and the last record
-            std::for_each(++res.begin(), --res.end(), [](auto& item) { item.removeMember("cursor"); });
+            std::for_each(++res.Logs.begin(), --res.Logs.end(), [](auto& item) { item.removeMember("cursor"); });
         }
         return res;
     }
 
-    Json::Value GetLogs(const TLoadParams& params,
+    TLoadResult GetLogs(const TLoadParams& params,
                         std::atomic_bool& cancelLoading,
                         std::chrono::system_clock::time_point bootTime)
     {
         if (params.Service == DMESG_SERVICE) {
-            return GetDmesgLogs(params, bootTime);
+            TLoadResult res;
+            res.Logs = GetDmesgLogs(params, bootTime);
+            return res;
         }
         return GetJouralctlLogs(params, cancelLoading);
+    }
+
+    Json::Value MakeLoadReply(TLoadResult&& res)
+    {
+        Json::Value reply;
+        reply["logs"] = std::move(res.Logs);
+        reply["complete"] = res.Complete;
+        if (!res.End.empty()) {
+            reply["start"] = res.Start;
+            reply["end"] = res.End;
+            reply["time"] = Json::Value::UInt64(res.EndTime);
+        }
+        return reply;
     }
 
     std::chrono::system_clock::time_point GetBootTime()
@@ -539,7 +593,7 @@ Json::Value TMQTTJournaldGateway::Load(const Json::Value& params)
     }
 
     try {
-        return GetLogs(loadParams, CancelLoading, BootTime);
+        return MakeLoadReply(GetLogs(loadParams, CancelLoading, BootTime));
     } catch (const std::exception& e) {
         LOG(Error) << e.what();
         throw;
