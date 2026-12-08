@@ -209,7 +209,7 @@ namespace
         std::string Cursor;
         std::string Boot;
         std::vector<int> Levels;
-        std::unique_ptr<TPatternMatcher> Matcher; // nullptr if no pattern is set
+        std::unique_ptr<TPatternMatcher> Matcher;                              // nullptr if no pattern is set
         std::chrono::milliseconds Timeout = std::chrono::milliseconds::zero(); // zero - no limit
     };
 
