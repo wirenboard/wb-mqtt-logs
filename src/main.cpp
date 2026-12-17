@@ -1,5 +1,4 @@
 #include <getopt.h>
-#include <limits>
 #include <wblib/signal_handling.h>
 
 #include "log.h"
@@ -34,10 +33,7 @@ namespace
              << "  -T   prefix    MQTT topic prefix (optional)" << endl;
     }
 
-    int ParseIntOption(char option,
-                       const char* value,
-                       int min = numeric_limits<int>::min(),
-                       int max = numeric_limits<int>::max())
+    int ParseIntOption(char option, const char* value, int min, int max)
     {
         try {
             size_t pos = 0;
@@ -59,10 +55,11 @@ namespace
         while ((c = getopt(argc, argv, "d:h:H:p:u:P:T:")) != -1) {
             switch (c) {
                 case 'd':
-                    debugLevel = ParseIntOption('d', optarg);
+                    debugLevel = ParseIntOption('d', optarg, -3, 3);
                     break;
                 case 'p':
-                    mqttConfig.Port = ParseIntOption('p', optarg, 1, 65535);
+                    // Port 0 means that the host is a UNIX socket path
+                    mqttConfig.Port = ParseIntOption('p', optarg, 0, 65535);
                     break;
                 case 'h':
                 case 'H': // backward compatibility
@@ -113,11 +110,6 @@ namespace
                 WBMQTT::Debug.SetEnabled(true);
                 Debug.SetEnabled(true);
                 break;
-
-            default:
-                cout << "Invalid -d parameter value " << debugLevel << endl;
-                PrintUsage();
-                exit(EXIT_INVALIDARGUMENT);
         }
 
         if (optind < argc) {
