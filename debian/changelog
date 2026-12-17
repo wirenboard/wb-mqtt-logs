@@ -1,3 +1,16 @@
+wb-mqtt-logs (1.8.1) stable; urgency=medium
+
+  * Exit with code 1 instead of 2 on unexpected errors and stop timeout,
+    so systemd restarts the service. Start errors used to abort the service
+    with a core dump instead of returning the exit code
+  * Exit with code 2 on invalid arguments (including non-numeric -d and -p
+    values, which used to abort the service) and when the MQTT broker refuses
+    the credentials on start
+  * systemd unit: restart on failure only, without a start limit, with
+    a restart delay growing from 1 to 3 seconds; don't restart on exit code 2
+
+ -- Nikolay Korotkiy <nikolay.korotkiy@wirenboard.com>  Thu, 17 Dec 2026 13:56:25 +0400
+
 wb-mqtt-logs (1.8.0) stable; urgency=medium
 
   * Add timeout parameter to Load RPC
